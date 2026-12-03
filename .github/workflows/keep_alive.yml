@@ -9,6 +9,6 @@ jobs:
     steps:
       - name: Ping Supabase
         run: |
-          curl -s -o /dev/null -w "%{http_code}" \
+          curl -sSf \
           -H "apikey: ${{ secrets.SUPABASE_KEY }}" \
-          https://zbyzbiyozxvwamqrnjpb.supabase.co/rest/v1/
+          "https://zbyzbiyozxvwamqrnjpb.supabase.co/rest/v1/payroll?select=*&limit=1"
