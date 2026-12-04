@@ -103,6 +103,7 @@
       <button id="nav-history" onclick="showView('history')">History</button>
       <button id="nav-weekly" onclick="showView('weekly')">Weekly</button>
       <button id="nav-summary" onclick="showView('summary')">Summary</button>
+      <button id="nav-yearly" onclick="showView('yearly')">Yearly</button>
       <button id="nav-employees" onclick="showView('employees')">Roster</button>
     </nav>
   </div>
@@ -133,7 +134,11 @@
             <select id="f-service"><option>Window Cleaning</option><option>Gutter Cleaning</option><option>Solar Panel Cleaning</option><option>Screen Cleaning</option><option>Other</option></select>
           </div>
           <div><label class="field-label">Total Job Pay ($)</label><input type="number" id="f-pay" placeholder="e.g. 2069" oninput="updatePreview()"/></div>
-          <div><label class="field-label">Company Cut (%)</label><input type="number" id="f-company" value="35" oninput="updatePreview()"/></div>
+          <div><label class="field-label">Company Cut (%)</label><input type="number" id="f-company" value="45" oninput="updatePreview()"/></div>
+        </div>
+        <div class="grid-2">
+          <div><label class="field-label">Tip ($) — kept separate</label><input type="number" id="f-tip" placeholder="0" oninput="updatePreview()"/></div>
+          <div></div>
         </div>
       </div>
       <div class="card">
@@ -144,7 +149,7 @@
       <div class="card" id="preview-card" style="display:none;border-color:#1e3a26;">
         <div class="section-title" style="color:#68d391;">Payout Preview</div>
         <div class="stat-grid" id="preview-stats"></div>
-        <table><thead><tr><th>Employee</th><th>Hours</th><th>Share</th><th>Commission</th></tr></thead>
+        <table><thead><tr><th>Employee</th><th>Hours</th><th>Share</th><th>Commission</th><th>Tip</th></tr></thead>
         <tbody id="preview-rows"></tbody></table>
       </div>
       <button class="btn-primary" id="save-btn" onclick="submitJob()">Save Job &amp; Commissions</button>
@@ -176,6 +181,12 @@
         <div class="section-title">Per-Employee Totals (All Time)</div>
         <div id="summary-table"></div>
       </div>
+    </div>
+
+    <!-- YEARLY -->
+    <div id="view-yearly" style="display:none;">
+      <div class="section-title">Yearly Totals</div>
+      <div id="yearly-content"></div>
     </div>
 
     <!-- ROSTER -->
@@ -219,7 +230,7 @@ async function sb(path, opts={}) {
 // ── Load all jobs with their employees ────────────────────────────
 async function loadJobs() {
   const [jobRows, empRows, rosterRow] = await Promise.all([
-    sb('jobs?order=created_at.desc'),
+    sb('jobs?order=date.desc,id.desc'),
     sb('job_employees?order=id.asc'),
     sb('payroll?order=id.asc&limit=1')
   ]);
@@ -246,14 +257,20 @@ async function loadJobs() {
 }
 
 function recalcJob(j) {
+  // Crew pool = job total minus company cut. Split by hours if hours are entered, otherwise evenly.
+  // Tips are kept separate from commission and split the same way.
+  j.tip = Number(j.tip)||0;
+  j.total_pay = Number(j.total_pay)||0;
   const pool = j.total_pay * ((100 - j.company_pct) / 100);
   const totalHrs = j.payouts.reduce((s,p) => s+(p.hours||0), 0);
+  const n = j.payouts.length;
   j.payouts.forEach(p => {
-    p.pct = totalHrs > 0 ? (p.hours||0)/totalHrs : 0;
+    p.pct = totalHrs > 0 ? (p.hours||0)/totalHrs : (n ? 1/n : 0);
     p.payout = pool * p.pct;
+    p.tip = j.tip * p.pct;
   });
   j.companyTake = j.total_pay * (j.company_pct/100);
-  j.isPending = j.payouts.length === 0 || j.payouts.every(p => !p.hours);
+  j.isPending = j.payouts.length === 0;
 }
 
 function hasPendingJobs() {
@@ -309,7 +326,7 @@ async function refreshAll() {
 
 // ── Navigation ────────────────────────────────────────────────────
 function showView(v) {
-  ['log','history','weekly','summary','employees'].forEach(n => {
+  ['log','history','weekly','summary','yearly','employees'].forEach(n => {
     document.getElementById('view-'+n).style.display = n===v?'block':'none';
     const btn = document.getElementById('nav-'+n);
     if (btn) btn.className = n===v?'active':'';
@@ -319,6 +336,7 @@ function showView(v) {
   else if (v==='history') renderHistory();
   else if (v==='weekly') renderWeekly();
   else if (v==='summary') renderSummary();
+  else if (v==='yearly') renderYearly();
   else if (v==='employees') renderRoster();
 }
 function renderCurrentView() { showView(currentView); }
@@ -410,7 +428,8 @@ function getFormValues() {
     date:     (document.getElementById('f-date')||{}).value||'',
     service:  (document.getElementById('f-service')||{}).value||'Window Cleaning',
     totalPay: (document.getElementById('f-pay')||{}).value||'',
-    companyPct: parseFloat((document.getElementById('f-company')||{}).value)||35,
+    companyPct: parseFloat((document.getElementById('f-company')||{}).value)||45,
+    tip: parseFloat((document.getElementById('f-tip')||{}).value)||0,
     entries
   };
 }
@@ -420,8 +439,8 @@ function calcPayouts(f) {
   const pool = pay*((100-f.companyPct)/100);
   const totalHrs = f.entries.reduce((s,e)=>s+(parseFloat(e.hours)||0),0);
   return f.entries.map(e => {
-    const hrs=parseFloat(e.hours)||0, pct=totalHrs>0?hrs/totalHrs:0;
-    return {name:e.name, hours:hrs, pct, payout:pool*pct};
+    const hrs=parseFloat(e.hours)||0, pct=totalHrs>0?hrs/totalHrs:(f.entries.length?1/f.entries.length:0);
+    return {name:e.name, hours:hrs, pct, payout:pool*pct, tip:(f.tip||0)*pct};
   });
 }
 
@@ -439,7 +458,7 @@ function updatePreview() {
     <div class="stat-box"><div class="stat-label">Company (${f.companyPct}%)</div><div class="stat-val" style="color:#c9a84c">${fmt$(pay*f.companyPct/100)}</div></div>
     <div class="stat-box"><div class="stat-label">Employee Pool</div><div class="stat-val" style="color:#68d391">${fmt$(pool)}</div></div>`;
   document.getElementById('preview-rows').innerHTML = payouts.map(p=>
-    `<tr><td>${p.name}</td><td style="color:#7a8fa8">${p.hours}hrs</td><td style="color:#c9a84c">${fmtPct(p.pct)}</td><td style="color:#68d391;font-weight:600">${fmt$(p.payout)}</td></tr>`
+    `<tr><td>${p.name}</td><td style="color:#7a8fa8">${p.hours}hrs</td><td style="color:#c9a84c">${fmtPct(p.pct)}</td><td style="color:#68d391;font-weight:600">${fmt$(p.payout)}</td><td style="color:#7fd1c7">${fmt$(p.tip)}</td></tr>`
   ).join('');
 }
 
@@ -452,7 +471,7 @@ async function submitJob() {
       method:'POST',
       body: JSON.stringify({
         customer: f.customer, date: f.date, service: f.service,
-        total_pay: parseFloat(f.totalPay), company_pct: f.companyPct,
+        total_pay: parseFloat(f.totalPay), company_pct: f.companyPct, tip: f.tip||0,
         hcp_job_id: null
       })
     });
@@ -466,7 +485,7 @@ async function submitJob() {
     await loadJobs();
     setSynced();
     document.getElementById('f-customer').value='';
-    document.getElementById('f-pay').value='';
+    document.getElementById('f-pay').value=''; if(document.getElementById('f-tip')) document.getElementById('f-tip').value='';
     document.getElementById('f-date').value=new Date().toISOString().split('T')[0];
     entryCount=1; window._entryNames=[roster[0]]; window._entryHours=[''];
     renderEntryRows(); updatePreview();
@@ -518,11 +537,12 @@ function renderHistory() {
         <div style="text-align:right;">
           <div style="font-family:\'Cinzel\',serif;font-size:18px;color:#f0ece2;">${fmt$(j.total_pay)}</div>
           <div style="font-size:11px;color:#4e6a85;">Co. kept ${fmt$(j.companyTake)}</div>
+          ${j.tip?`<div style="font-size:11px;color:#7fd1c7;">+ ${fmt$(j.tip)} tip</div>`:''}
         </div>
       </div>
-      ${pending ? renderPendingEmployees(j) : renderJobPayouts(j)}
+      ${(pending||j._editing) ? renderPendingEmployees(j)+renderTipInput(j) : renderJobPayouts(j)}
       <div style="text-align:right;margin-top:10px;display:flex;gap:8px;justify-content:flex-end;">
-        ${pending?`<button class="btn-gold" onclick="saveHours(${j.id})">Save Hours</button>`:''}
+        ${(pending||j._editing)?`<button class="btn-gold" onclick="saveHours(${j.id})">Save</button>`:`<button class="btn-ghost" onclick="editJob(${j.id})">Edit hours / tip</button>`}
         <button class="btn-danger" onclick="deleteJob(${j.id})">Delete</button>
       </div>
     </div>`;
@@ -547,7 +567,7 @@ function renderPendingEmployees(j) {
   }
   // HCP job with employees but no hours
   return `<div>
-    <div style="font-size:12px;color:#c9a84c;margin-bottom:8px;">Fill in hours for each employee:</div>
+    <div style="font-size:12px;color:#c9a84c;margin-bottom:8px;">Hours are optional — leave blank to split evenly:</div>
     ${j.payouts.map((p,i)=>`
       <div class="emp-row">
         <div class="emp-name"><input type="text" value="${p.name}" id="pname-${j.id}-${i}" style="color:#ddd9cf;"/></div>
@@ -559,12 +579,17 @@ function renderPendingEmployees(j) {
 function renderJobPayouts(j) {
   if (!j.payouts || j.payouts.length===0) return '';
   return `<hr class="divider"/>
-    <table><thead><tr><th>Employee</th><th>Hours</th><th>Share</th><th>Commission</th></tr></thead><tbody>
-      ${j.payouts.map(p=>`<tr><td>${p.name}</td><td style="color:#7a8fa8">${p.hours}hrs</td><td style="color:#c9a84c">${fmtPct(p.pct)}</td><td style="color:#68d391;font-weight:600">${fmt$(p.payout)}</td></tr>`).join('')}
+    <table><thead><tr><th>Employee</th><th>Hours</th><th>Share</th><th>Commission</th><th>Tip</th></tr></thead><tbody>
+      ${j.payouts.map(p=>`<tr><td>${p.name}</td><td style="color:#7a8fa8">${p.hours?p.hours+'hrs':'—'}</td><td style="color:#c9a84c">${fmtPct(p.pct)}</td><td style="color:#68d391;font-weight:600">${fmt$(p.payout)}</td><td style="color:#7fd1c7">${fmt$(p.tip)}</td></tr>`).join('')}
     </tbody></table>`;
 }
 
 let pendingRowCounts = {};
+function editJob(id){ const j=jobs.find(x=>x.id===id); if(!j) return; j._editing=true; pendingRowCounts[id]=Math.max(j.payouts.length,1); renderHistory(); }
+function renderTipInput(j){
+  return `<div class="grid-2" style="margin-top:10px;"><div><label class="field-label">Tip ($)</label><input type="number" id="ptip-${j.id}" value="${j.tip||''}" placeholder="0"/></div>
+    <div><label class="field-label">Company Cut (%)</label><input type="number" id="pco-${j.id}" value="${j.company_pct}"/></div></div>`;
+}
 function addPendingRow(jobId) {
   pendingRowCounts[jobId] = (pendingRowCounts[jobId]||1) + 1;
   const i = pendingRowCounts[jobId] - 1;
@@ -587,8 +612,8 @@ async function saveHours(jobId) {
     for (let i = 0; i < count; i++) {
       const nameEl = document.getElementById(`pname-${jobId}-${i}`);
       const hrsEl  = document.getElementById(`phrs-${jobId}-${i}`);
-      if (nameEl && hrsEl && hrsEl.value) {
-        entries.push({name: nameEl.value, hours: parseFloat(hrsEl.value)});
+      if (nameEl && nameEl.value) {
+        entries.push({name: nameEl.value, hours: hrsEl && hrsEl.value ? parseFloat(hrsEl.value) : null});
       }
     }
     if (entries.length === 0) { setSyncError(); return; }
@@ -598,6 +623,11 @@ async function saveHours(jobId) {
     for (const e of entries) {
       await sb('job_employees', {method:'POST', body:JSON.stringify({job_id:jobId, employee_name:e.name, hours:e.hours})});
     }
+    const tipEl=document.getElementById('ptip-'+jobId), coEl=document.getElementById('pco-'+jobId);
+    const patch={};
+    if (tipEl) patch.tip = parseFloat(tipEl.value)||0;
+    if (coEl && coEl.value!=='') patch.company_pct = parseFloat(coEl.value);
+    if (Object.keys(patch).length) await sb(`jobs?id=eq.${jobId}`, {method:'PATCH', body:JSON.stringify(patch)});
     await loadJobs();
     setSynced();
     renderHistory();
@@ -605,7 +635,7 @@ async function saveHours(jobId) {
 }
 
 async function deleteJob(id) {
-  if (!confirm('Delete this job?')) return;
+  if (!confirm('Delete this job? (A copy is kept in the change history, so it can be restored.)')) return;
   setSyncing(true);
   try {
     await sb(`job_employees?job_id=eq.${id}`, {method:'DELETE', headers:{Prefer:''}});
@@ -624,9 +654,10 @@ function weeklyData() {
     if (!weeks[ws]) weeks[ws]={jobs:[],employees:{}};
     weeks[ws].jobs.push(j);
     j.payouts.forEach(p=>{
-      if (!weeks[ws].employees[p.name]) weeks[ws].employees[p.name]={hours:0,payout:0,jobs:0};
+      if (!weeks[ws].employees[p.name]) weeks[ws].employees[p.name]={hours:0,payout:0,jobs:0,tip:0};
       weeks[ws].employees[p.name].hours+=p.hours||0;
       weeks[ws].employees[p.name].payout+=p.payout||0;
+      weeks[ws].employees[p.name].tip+=p.tip||0;
       weeks[ws].employees[p.name].jobs++;
     });
   });
@@ -634,6 +665,7 @@ function weeklyData() {
     weekStart:ws, label:fmtWeekLabel(ws), jobCount:d.jobs.length,
     totalRevenue:d.jobs.reduce((s,j)=>s+j.total_pay,0),
     totalPaid:d.jobs.reduce((s,j)=>s+j.payouts.reduce((a,p)=>a+(p.payout||0),0),0),
+    totalTips:d.jobs.reduce((s,j)=>s+(j.tip||0),0),
     employees:Object.entries(d.employees).map(([name,e])=>({name,...e})).sort((a,b)=>b.payout-a.payout)
   }));
 }
@@ -655,14 +687,15 @@ function renderWeekly() {
         </div>`).join('')}
       </div>
       <div class="week-detail">
-        <div class="stat-grid" style="grid-template-columns:1fr 1fr;margin-bottom:12px;">
+        <div class="stat-grid" style="grid-template-columns:1fr 1fr 1fr;margin-bottom:12px;">
           <div class="stat-box"><div class="stat-label">Week Revenue</div><div class="stat-val">${fmt$(aw.totalRevenue)}</div></div>
           <div class="stat-box"><div class="stat-label">Employee Pool</div><div class="stat-val" style="color:#68d391">${fmt$(aw.totalPaid)}</div></div>
+          <div class="stat-box"><div class="stat-label">Tips</div><div class="stat-val" style="color:#7fd1c7">${fmt$(aw.totalTips)}</div></div>
         </div>
         <div class="card">
           <div class="section-title">Employee Totals — ${aw.label}</div>
-          <table><thead><tr><th>Employee</th><th>Jobs</th><th>Hours</th><th>Earned</th></tr></thead><tbody>
-            ${aw.employees.map(e=>`<tr><td style="color:#f0ece2">${e.name}</td><td style="color:#7a8fa8">${e.jobs}</td><td style="color:#7a8fa8">${e.hours.toFixed(1)}hrs</td><td style="color:#68d391;font-weight:700;font-family:'Cinzel',serif">${fmt$(e.payout)}</td></tr>`).join('')}
+          <table><thead><tr><th>Employee</th><th>Jobs</th><th>Hours</th><th>Commission</th><th>Tips</th><th>Total</th></tr></thead><tbody>
+            ${aw.employees.map(e=>`<tr><td style="color:#f0ece2">${e.name}</td><td style="color:#7a8fa8">${e.jobs}</td><td style="color:#7a8fa8">${e.hours.toFixed(1)}hrs</td><td style="color:#68d391;font-weight:700;font-family:'Cinzel',serif">${fmt$(e.payout)}</td><td style="color:#7fd1c7">${fmt$(e.tip)}</td><td style="color:#f0ece2;font-weight:600">${fmt$(e.payout+e.tip)}</td></tr>`).join('')}
           </tbody></table>
         </div>
         <div class="card">
@@ -684,21 +717,70 @@ function renderSummary() {
   const totalRevenue = completed.reduce((s,j)=>s+j.total_pay,0);
   const totalCompany = completed.reduce((s,j)=>s+j.companyTake,0);
   const totalPaid    = completed.reduce((s,j)=>s+j.payouts.reduce((a,p)=>a+(p.payout||0),0),0);
+  const totalTips    = completed.reduce((s,j)=>s+(j.tip||0),0);
   document.getElementById('summary-stats').innerHTML = `
     <div class="stat-box"><div class="stat-label">Total Revenue</div><div class="stat-val">${fmt$(totalRevenue)}</div></div>
     <div class="stat-box"><div class="stat-label">Company Kept</div><div class="stat-val" style="color:#c9a84c">${fmt$(totalCompany)}</div></div>
-    <div class="stat-box"><div class="stat-label">Total Paid Out</div><div class="stat-val" style="color:#68d391">${fmt$(totalPaid)}</div></div>`;
+    <div class="stat-box"><div class="stat-label">Total Paid Out</div><div class="stat-val" style="color:#68d391">${fmt$(totalPaid)}</div></div>
+    <div class="stat-box"><div class="stat-label">Tips</div><div class="stat-val" style="color:#7fd1c7">${fmt$(totalTips)}</div></div>`;
   const map={};
   completed.forEach(j=>j.payouts.forEach(p=>{
-    if(!map[p.name]) map[p.name]={jobs:0,hours:0,total:0};
-    map[p.name].jobs++; map[p.name].hours+=p.hours||0; map[p.name].total+=p.payout||0;
+    if(!map[p.name]) map[p.name]={jobs:0,hours:0,total:0,tip:0};
+    map[p.name].jobs++; map[p.name].hours+=p.hours||0; map[p.name].total+=p.payout||0; map[p.name].tip+=p.tip||0;
   }));
   const totals = Object.entries(map).map(([name,d])=>({name,...d})).sort((a,b)=>b.total-a.total);
   const el = document.getElementById('summary-table');
   if (totals.length===0) { el.innerHTML='<div class="empty-state" style="padding:20px;">No completed jobs yet.</div>'; return; }
-  el.innerHTML = `<table><thead><tr><th>Employee</th><th>Jobs</th><th>Total Hours</th><th>Total Earned</th></tr></thead><tbody>
-    ${totals.map(e=>`<tr><td style="color:#f0ece2">${e.name}</td><td style="color:#7a8fa8">${e.jobs}</td><td style="color:#7a8fa8">${e.hours.toFixed(1)}hrs</td><td style="color:#68d391;font-weight:600;font-family:'Cinzel',serif">${fmt$(e.total)}</td></tr>`).join('')}
+  el.innerHTML = `<table><thead><tr><th>Employee</th><th>Jobs</th><th>Total Hours</th><th>Commission</th><th>Tips</th></tr></thead><tbody>
+    ${totals.map(e=>`<tr><td style="color:#f0ece2">${e.name}</td><td style="color:#7a8fa8">${e.jobs}</td><td style="color:#7a8fa8">${e.hours.toFixed(1)}hrs</td><td style="color:#68d391;font-weight:600;font-family:'Cinzel',serif">${fmt$(e.total)}</td><td style="color:#7fd1c7">${fmt$(e.tip)}</td></tr>`).join('')}
   </tbody></table>`;
+}
+
+// ── Yearly totals (calculated by the database from every saved job) ──
+const YEAR_ROWS = [
+  ['jobs','Jobs',0],['customers','Customers',0],['gross_revenue','Gross revenue (before tips)',1],['tips','Tips',1],
+  ['gross_with_tips','Gross incl. tips',1],['company_take','Company kept',1],['crew_commission','Crew commission',1],
+  ['crew_total_with_tips','Crew pay incl. tips',1],['avg_job','Average job',1],['biggest_job','Biggest job',1],
+  ['jobs_from_hcp','Jobs synced from HCP',0],['window_rev','Window cleaning revenue',1],['gutter_rev','Gutter revenue',1],
+  ['pressure_rev','Pressure washing revenue',1],['solar_rev','Solar panel revenue',1],['lighting_rev','Holiday lighting revenue',1]
+];
+async function renderYearly() {
+  const el = document.getElementById('yearly-content');
+  if (!el) return;
+  el.innerHTML = '<div class="empty-state">Loading…</div>';
+  try {
+    const [yt, ye, snaps] = await Promise.all([
+      sb('yearly_totals?order=yr.desc'), sb('yearly_employee_totals?order=yr.desc,total_pay.desc'), sb('yearly_snapshots?order=saved_at.desc')
+    ]);
+    if (!yt || !yt.length) { el.innerHTML = '<div class="empty-state">No jobs yet.</div>'; return; }
+    const val = (r,k,money) => r[k]==null ? '—' : (money ? fmt$(r[k]) : Number(r[k]).toLocaleString());
+    let html = `<div class="card"><div class="section-title">Year vs. Year</div>
+      <div style="overflow-x:auto;"><table><thead><tr><th></th>${yt.map(r=>`<th>${r.yr}</th>`).join('')}</tr></thead><tbody>
+      ${YEAR_ROWS.map(([k,label,m])=>`<tr><td style="color:#7a8fa8">${label}</td>${yt.map(r=>`<td style="color:#f0ece2">${val(r,k,m)}</td>`).join('')}</tr>`).join('')}
+      </tbody></table></div></div>`;
+    yt.forEach(r => {
+      const emps = (ye||[]).filter(e=>e.yr===r.yr);
+      html += `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;">
+          <div class="section-title" style="margin:0;">${r.yr} — Pay by Employee</div>
+          <button class="btn-ghost" onclick="saveYearSnapshot(${r.yr})">Save year-end snapshot</button></div>
+        <table style="margin-top:10px;"><thead><tr><th>Employee</th><th>Jobs</th><th>Hours</th><th>Commission</th><th>Tips</th><th>Total</th></tr></thead><tbody>
+        ${emps.map(e=>`<tr><td style="color:#f0ece2">${e.employee_name}</td><td style="color:#7a8fa8">${e.jobs}</td><td style="color:#7a8fa8">${e.hours||'—'}</td>
+          <td style="color:#68d391">${fmt$(e.commission)}</td><td style="color:#7fd1c7">${fmt$(e.tips)}</td><td style="color:#f0ece2;font-weight:600">${fmt$(e.total_pay)}</td></tr>`).join('')}
+        </tbody></table></div>`;
+    });
+    if (snaps && snaps.length) {
+      html += `<div class="card"><div class="section-title">Saved Snapshots</div>
+        ${snaps.map(s=>`<div style="padding:8px 0;border-bottom:1px solid #0f1e2e;font-size:13px;color:#ddd9cf;">${s.yr} — saved ${new Date(s.saved_at).toLocaleString()} ·
+          Gross ${fmt$(s.totals&&s.totals.gross_revenue)} · Tips ${fmt$(s.totals&&s.totals.tips)} · Company ${fmt$(s.totals&&s.totals.company_take)}</div>`).join('')}
+        <p style="font-size:11px;color:#4e6a85;margin-top:8px;">Snapshots are frozen copies — they don't change if jobs are edited later.</p></div>`;
+    }
+    el.innerHTML = html;
+  } catch(e) { el.innerHTML = '<div class="empty-state">Could not load yearly totals.</div>'; }
+}
+async function saveYearSnapshot(yr) {
+  if (!confirm('Save a frozen copy of the ' + yr + ' totals?')) return;
+  await sb('rpc/save_year_snapshot', {method:'POST', body:JSON.stringify({p_yr: yr})});
+  renderYearly();
 }
 
 // ── Roster ────────────────────────────────────────────────────────
