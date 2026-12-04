@@ -108,6 +108,12 @@
     </nav>
   </div>
 
+  <div class="biz-tabs" id="biz-tabs"></div>
+  <style>
+    .biz-tabs{display:flex;gap:6px;padding:10px 20px 0;max-width:1100px;margin:0 auto;}
+    .biz-tabs button{flex:1;padding:10px 12px;border-radius:8px 8px 0 0;border:1px solid #1e3048;border-bottom:none;background:#0d1a2a;color:#7a8fa8;font-size:13px;letter-spacing:.04em;cursor:pointer;}
+    .biz-tabs button.active{background:#13243a;color:#c9a84c;border-color:#c9a84c55;font-weight:600;}
+  </style>
   <div class="sync-bar">
     <div style="display:flex;align-items:center;">
       <span class="sync-dot" id="sync-dot"></span>
@@ -215,6 +221,10 @@ let roster = ['Billy','Joey','Guerry'];
 let entryCount = 1;
 let selectedWeek = null;
 let currentView = 'log';
+const BUSINESSES = ['Sun Valley Services','Sirius Exterior Cleaning'];
+const BIZ_PCT = {'Sun Valley Services':45,'Sirius Exterior Cleaning':50};
+let currentBiz = (()=>{ try { return localStorage.getItem('payrollBiz') || BUSINESSES[0]; } catch(e) { return BUSINESSES[0]; } })();
+let allJobs = [];
 let saveTimeout = null;
 
 // ── Supabase helpers ──────────────────────────────────────────────
@@ -241,7 +251,7 @@ async function loadJobs() {
   }
 
   // Combine jobs with their employees
-  jobs = (jobRows || []).map(j => ({
+  allJobs = (jobRows || []).map(j => ({
     ...j,
     payouts: (empRows || []).filter(e => e.job_id === j.id).map(e => ({
       name: e.employee_name,
@@ -252,8 +262,8 @@ async function loadJobs() {
     }))
   }));
 
-  // Calculate payouts for jobs that have hours
-  jobs.forEach(j => recalcJob(j));
+  allJobs.forEach(j => recalcJob(j));
+  jobs = allJobs.filter(j => (j.business || BUSINESSES[0]) === currentBiz);
 }
 
 function recalcJob(j) {
@@ -306,6 +316,8 @@ async function handleConnect() {
     await loadJobs();
     document.getElementById('lock-screen').style.display = 'none';
     document.getElementById('main-app').style.display = 'block';
+    renderBizTabs();
+    const co = document.getElementById('f-company'); if (co) co.value = BIZ_PCT[currentBiz];
     showView('log');
     setSynced();
   } catch(e) {
@@ -340,6 +352,19 @@ function showView(v) {
   else if (v==='employees') renderRoster();
 }
 function renderCurrentView() { showView(currentView); }
+function setBiz(b) {
+  currentBiz = b;
+  try { localStorage.setItem('payrollBiz', b); } catch(e) {}
+  jobs = allJobs.filter(j => (j.business || BUSINESSES[0]) === currentBiz);
+  selectedWeek = null;
+  const co = document.getElementById('f-company'); if (co) co.value = BIZ_PCT[b];
+  renderBizTabs();
+  renderCurrentView();
+}
+function renderBizTabs() {
+  const el = document.getElementById('biz-tabs'); if (!el) return;
+  el.innerHTML = BUSINESSES.map(b => `<button class="${b===currentBiz?'active':''}" onclick="setBiz('${b}')">${b}</button>`).join('');
+}
 
 // ── Helpers ───────────────────────────────────────────────────────
 const fmt$ = n => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n||0);
@@ -428,7 +453,7 @@ function getFormValues() {
     date:     (document.getElementById('f-date')||{}).value||'',
     service:  (document.getElementById('f-service')||{}).value||'Window Cleaning',
     totalPay: (document.getElementById('f-pay')||{}).value||'',
-    companyPct: parseFloat((document.getElementById('f-company')||{}).value)||45,
+    companyPct: parseFloat((document.getElementById('f-company')||{}).value)||BIZ_PCT[currentBiz],
     tip: parseFloat((document.getElementById('f-tip')||{}).value)||0,
     entries
   };
@@ -471,7 +496,7 @@ async function submitJob() {
       method:'POST',
       body: JSON.stringify({
         customer: f.customer, date: f.date, service: f.service,
-        total_pay: parseFloat(f.totalPay), company_pct: f.companyPct, tip: f.tip||0,
+        total_pay: parseFloat(f.totalPay), company_pct: f.companyPct, tip: f.tip||0, business: currentBiz,
         hcp_job_id: null
       })
     });
@@ -750,11 +775,11 @@ async function renderYearly() {
   el.innerHTML = '<div class="empty-state">Loading…</div>';
   try {
     const [yt, ye, snaps] = await Promise.all([
-      sb('yearly_totals?order=yr.desc'), sb('yearly_employee_totals?order=yr.desc,total_pay.desc'), sb('yearly_snapshots?order=saved_at.desc')
+      sb('yearly_totals?order=yr.desc&business=eq.'+encodeURIComponent(currentBiz)), sb('yearly_employee_totals?order=yr.desc,total_pay.desc&business=eq.'+encodeURIComponent(currentBiz)), sb('yearly_snapshots?order=saved_at.desc&business=eq.'+encodeURIComponent(currentBiz))
     ]);
-    if (!yt || !yt.length) { el.innerHTML = '<div class="empty-state">No jobs yet.</div>'; return; }
+    if (!yt || !yt.length) { el.innerHTML = '<div class="empty-state">No jobs yet for ' + currentBiz + '.</div>'; return; }
     const val = (r,k,money) => r[k]==null ? '—' : (money ? fmt$(r[k]) : Number(r[k]).toLocaleString());
-    let html = `<div class="card"><div class="section-title">Year vs. Year</div>
+    let html = `<div class="card"><div class="section-title">${currentBiz} — Year vs. Year</div>
       <div style="overflow-x:auto;"><table><thead><tr><th></th>${yt.map(r=>`<th>${r.yr}</th>`).join('')}</tr></thead><tbody>
       ${YEAR_ROWS.map(([k,label,m])=>`<tr><td style="color:#7a8fa8">${label}</td>${yt.map(r=>`<td style="color:#f0ece2">${val(r,k,m)}</td>`).join('')}</tr>`).join('')}
       </tbody></table></div></div>`;
@@ -778,8 +803,8 @@ async function renderYearly() {
   } catch(e) { el.innerHTML = '<div class="empty-state">Could not load yearly totals.</div>'; }
 }
 async function saveYearSnapshot(yr) {
-  if (!confirm('Save a frozen copy of the ' + yr + ' totals?')) return;
-  await sb('rpc/save_year_snapshot', {method:'POST', body:JSON.stringify({p_yr: yr})});
+  if (!confirm('Save a frozen copy of the ' + yr + ' ' + currentBiz + ' totals?')) return;
+  await sb('rpc/save_year_snapshot', {method:'POST', body:JSON.stringify({p_yr: yr, p_business: currentBiz})});
   renderYearly();
 }
 
